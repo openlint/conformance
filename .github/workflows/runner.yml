@@ -1,0 +1,30 @@
+name: Runner
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Unit tests
+        run: npm run test:unit
+      - uses: actions/checkout@v4
+        with:
+          repository: openlint/spec
+          path: spec
+      - name: Run the spec's tests against the latest OpenLint
+        run: |
+          npm i --no-save openlint@latest
+          node bin/openlint-conformance.mjs spec/v1/conformance \
+            --linter "node_modules/.bin/openlint lint -r {ruleset} -f json {document}" \
+            --registry https://spec.openlint.org/v1/draft/requirements.json
