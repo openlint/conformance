@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import { test } from "node:test";
 import { matches, compare } from "../run.mjs";
 
@@ -79,17 +79,26 @@ function invokeVacuum(t, behavior) {
   const dir = mkdtempSync(join(tmpdir(), "conformance adapter "));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const executable = join(dir, "vacuum");
-  const argsFile = join(dir, "args.json");
+  const argsFile = join(dir, "calls.jsonl");
+  const probeOnly = ["no-openlint", "help-error", "help-silent"].includes(behavior);
   writeFileSync(executable, `#!/usr/bin/env node
 const fs = require("node:fs");
 const args = process.argv.slice(2);
-fs.writeFileSync(process.env.ADAPTER_TEST_ARGS, JSON.stringify({ args, cwd: process.cwd() }));
-switch (process.env.ADAPTER_TEST_BEHAVIOR) {
+const behavior = process.env.ADAPTER_TEST_BEHAVIOR;
+fs.appendFileSync(process.env.ADAPTER_TEST_ARGS, JSON.stringify({ args, cwd: process.cwd() }) + "\\n");
+if (args[1] === "--help") {
+  if (behavior === "help-silent") process.exit(2);
+  if (behavior === "help-error") { console.log("configuration error"); process.exit(2); }
+  console.log("  -r, --ruleset string");
+  if (behavior !== "no-openlint") console.log("      --openlint    Use OpenLint");
+  process.exit(0);
+}
+switch (behavior) {
   case "parse-error": console.error("failed to parse specification"); process.exit(2);
   case "ruleset-error": console.error("invalid ruleset"); process.exit(2);
   case "missing-report": process.exit(0);
   case "malformed-report": fs.writeFileSync(args.at(-1), "not JSON"); break;
-  default: fs.writeFileSync(args.at(-1), process.env.ADAPTER_TEST_BEHAVIOR); process.exit(1);
+  default: fs.writeFileSync(args.at(-1), behavior); process.exit(1);
 }
 `);
   chmodSync(executable, 0o755);
@@ -97,8 +106,10 @@ switch (process.env.ADAPTER_TEST_BEHAVIOR) {
   const document = join(dir, "plain data.yaml");
   const script = `
     const { adapters } = await import(${JSON.stringify(new URL("../run.mjs", import.meta.url).href)});
+    const invoke = () => adapters.vacuum(${JSON.stringify({ ruleset, document, dir })});
     try {
-      console.log(JSON.stringify({ results: await adapters.vacuum(${JSON.stringify({ ruleset, document, dir })}) }));
+      const [results] = await Promise.all(Array.from({ length: ${probeOnly ? 2 : 1} }, invoke));
+      console.log(JSON.stringify({ results }));
     } catch (error) {
       console.log(JSON.stringify({ error: error.constructor.name, message: error.message }));
     }
@@ -106,13 +117,17 @@ switch (process.env.ADAPTER_TEST_BEHAVIOR) {
   const output = execFileSync(process.execPath, ["--input-type=module", "-e", script, "--", "--bin", dir], {
     encoding: "utf8",
     timeout: 10000,
-    env: { ...process.env, ADAPTER_TEST_ARGS: argsFile, ADAPTER_TEST_BEHAVIOR: behavior },
+    env: { ...process.env, TMPDIR: dir, ADAPTER_TEST_ARGS: argsFile, ADAPTER_TEST_BEHAVIOR: behavior },
   });
-  const { args, cwd } = JSON.parse(readFileSync(argsFile, "utf8"));
-  t.after(() => rmSync(dirname(args.at(-1)), { recursive: true, force: true }));
-  assert.deepEqual(args.slice(0, -1), ["spectral-report", "--openlint", "-r", ruleset, document]);
-  assert.equal(basename(args.at(-1)), "r.json");
-  assert.equal(realpathSync(cwd), realpathSync(dir));
+  const calls = readFileSync(argsFile, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(calls[0].args, ["spectral-report", "--help"]);
+  assert.equal(calls.length, probeOnly ? 1 : 2);
+  if (!probeOnly) {
+    const { args, cwd } = calls[1];
+    assert.deepEqual(args.slice(0, -1), ["spectral-report", "--openlint", "-r", ruleset, document]);
+    assert.equal(basename(args.at(-1)), "r.json");
+    assert.equal(realpathSync(cwd), realpathSync(dir));
+  }
   return JSON.parse(output);
 }
 
@@ -122,6 +137,19 @@ test("vacuum runs in OpenLint mode and reads a report despite a non-zero lint ex
 
 test("vacuum accepts an empty results report", (t) => {
   assert.deepEqual(invokeVacuum(t, "[]"), { results: [] });
+});
+
+test("vacuum without --openlint is unsupported", (t) => {
+  assert.deepEqual(invokeVacuum(t, "no-openlint"), {
+    error: "Unsupported",
+    message: "This vacuum version lacks --openlint. Use v0.42.1 or later.",
+  });
+});
+
+test("vacuum workers share a failed help check and report a tool error", (t) => {
+  for (const behavior of ["help-error", "help-silent"]) {
+    assert.equal(invokeVacuum(t, behavior).error, "Error");
+  }
 });
 
 test("vacuum parse failures are rejected inputs, not unsupported document formats", (t) => {
@@ -157,7 +185,7 @@ test("the CLI runs through absolute paths and symlinks", (t) => {
   }
   for (const entry of [runner, link]) {
     execFileSync(process.execPath, [entry, "--bin", dir, "--spec", join(dir, "spec")], {
-      encoding: "utf8", timeout: 10000,
+      encoding: "utf8", timeout: 10000, env: { ...process.env, TMPDIR: dir },
     });
     const matrix = JSON.parse(readFileSync(join(dir, "results/matrix.json"), "utf8"));
     assert.deepEqual(matrix.suites, { spec: [], interop: [] });

@@ -18,6 +18,7 @@ import { readFileSync, writeFileSync, readdirSync, statSync, mkdirSync, mkdtempS
 import { join, dirname, basename, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const arg = (name, fallback) => {
@@ -70,6 +71,15 @@ const fromPointer = (ptr) =>
   ptr.replace(/^#\//, "").split("/").map((s) => s.replace(/~1/g, "/").replace(/~0/g, "~")).filter(Boolean);
 const severityNumber = { error: 0, warn: 1, warning: 1, info: 2, information: 2, hint: 3 };
 
+// Older releases can exit silently on unknown flags. Share one check across all workers.
+let vacuumCheck;
+async function checkVacuum(vacuum) {
+  const { stdout } = await promisify(execFile)(vacuum, ["spectral-report", "--help"], { timeout: 60000 });
+  if (!/^\s*--openlint(?:\s|$)/m.test(stdout)) {
+    throw new Unsupported("This vacuum version lacks --openlint. Use v0.42.1 or later.");
+  }
+}
+
 // Each adapter returns Spectral-model results:
 // [{code, path: [..], severity: 0-3, message, range, source}]
 const adapters = {
@@ -82,8 +92,11 @@ const adapters = {
     return spectralJson(out, err);
   },
   vacuum: async ({ ruleset, document, dir }) => {
+    const vacuum = exe("vacuum");
+    vacuumCheck ??= checkVacuum(vacuum);
+    await vacuumCheck;
     const file = join(mkdtempSync(join(tmpdir(), "vac-")), "r.json");
-    const { err } = await capture(exe("vacuum"), ["spectral-report", "--openlint", "-r", ruleset, document, file], dir);
+    const { err } = await capture(vacuum, ["spectral-report", "--openlint", "-r", ruleset, document, file], dir);
     if (!existsSync(file)) throw new Rejected(firstLine(err) || "no report written");
     return JSON.parse(readFileSync(file, "utf8"));
   },
