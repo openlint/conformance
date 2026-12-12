@@ -185,7 +185,7 @@ test("the CLI runs through absolute paths and symlinks", (t) => {
   }
   for (const entry of [runner, link]) {
     execFileSync(process.execPath, [entry, "--bin", dir, "--spec", join(dir, "spec")], {
-      encoding: "utf8", timeout: 10000, env: { ...process.env, TMPDIR: dir },
+      stdio: "pipe", timeout: 10000, env: { ...process.env, TMPDIR: dir },
     });
     const matrix = JSON.parse(readFileSync(join(dir, "results/matrix.json"), "utf8"));
     assert.deepEqual(matrix.suites, { spec: [], interop: [] });
