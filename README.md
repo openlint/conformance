@@ -10,6 +10,43 @@ It's a standalone project on purpose. OpenLint is one of the implementations und
 
 **Interop cases.** These are extra cases in [`cases/`](cases/) that compare tools on common rules. They include tools that can't read Spectral or OpenLint rulesets. A case can carry a `redocly.yaml`, which expresses the same rule in Redocly's configurable-rules format. Because those files are translations, a Redocly result measures whether Redocly *can express and detect the same problem*, not whether it runs the same ruleset.
 
+## The runner
+
+`openlint-conformance` applies the specification's tests to one linter, and fails when the linter fails a test. It's the one runner every CI uses (see [the spec-first pipeline](https://github.com/orgs/openlint/discussions/53)): the spec's CI on a pull request's own tests, the toolbox's CI on its pinned spec commit, and the conformance board on spec `main`. Any linter can use it in its own CI.
+
+```
+npx @openlint/conformance spec/v1/conformance \
+  --linter 'openlint lint -r {ruleset} -f json {document}' \
+  --known-failures known-failures.json \
+  --registry https://spec.openlint.org/v1/draft/requirements.json
+```
+
+The linter command is a template: `{ruleset}` and `{document}` are replaced with fixture paths, and it runs in the test's directory. The linter has to print its results as a JSON array on stdout (`[]` when there are none), and when it can't load the ruleset, print no JSON and exit nonzero. A linter that runs past the timeout, or exits 0 without printing results, fails the test.
+
+| Option | |
+|---|---|
+| `--known-failures <file>` | Tests the linter is known to fail. A listed test that fails doesn't fail the run; a listed test that passes does, so the list can't go stale. |
+| `--registry <file or URL>` | The spec's `requirements.json`. With it, tests of proposed requirements are reported but don't count, and fully passed conformance classes are listed. |
+| `--only <prefix>` | Run only tests whose id starts with this, such as `/conf/given`. |
+| `--json <file>` | Also write the report as JSON. |
+| `--timeout <seconds>` | Per test; the default is 10. |
+
+Exit status: 0 when every counted test passes, 1 when not, 2 when the tests or the linter can't be run.
+
+A known-failures file lists each test with a reason, and an issue where there is one. Only bugs belong on it: a test that's wrong gets fixed in the spec.
+
+```json
+{
+  "linter": "@stoplight/spectral-cli 6.17.0",
+  "failures": {
+    "/conf/given/alias-redefined-own": {
+      "reason": "what the linter gets wrong",
+      "issue": "https://github.com/stoplightio/spectral/issues/<number>"
+    }
+  }
+}
+```
+
 ## Results
 
 | Result | Means |
